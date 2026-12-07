@@ -5,7 +5,7 @@
 ## 目录结构
 
 ```text
-api2_baseline/
+qwen3vl_api2_baseline/
 ├── ops_overlay/                  # 运行时算子注入（通过 PYTHONPATH 最前段挂载）
 │   ├── sitecustomize.py          # 按环境变量自动安装下述两个钩子
 │   ├── fused_mrope_kv.py         # QK RMSNorm + MRoPE + Paged KV 写入融合 Triton 内核（FlashInfer）
@@ -47,11 +47,3 @@ api2_baseline/
    /opt/qwen3vl-venv/bin/python vllm_suffix_overlay/build_overlay.py /runs/vllm_suffix_overlay
    ```
 3. **启动服务**：参考 [benchmarks/api2_c8_500/serve.sh](benchmarks/api2_c8_500/serve.sh)，将 `PYTHONPATH` 设为 `<ops_overlay>:<vllm_suffix_overlay>`，并按实际宿主机目录调整 `--mount` 路径即可。
-
-## 基线实测参考（RTX 5090 单卡，512×512 单图，输出 1024 token）
-
-| 场景 | 对照组 | 输出吞吐 (tok/s) | TTFT 均值 (ms) | TPOT 均值 (ms) | E2E 均值 (ms) |
-|---|---|---:|---:|---:|---:|
-| C8 / 500 请求 (2026-12-02) | `api2` | 963.88 | 139.14 | 8.10 | 8,427.70 |
-| C8 / 500 请求 (2026-12-04) | `noopt` vs `api2` | 670.97 → **951.54** (+41.81%) | 296.27 → **159.23** | 11.54 → **8.20** | 12,102.29 → **8,549.43** |
-| C1 / 100 请求 (2026-12-04) | `noopt` vs `api2` | 96.18 → **126.82** (+31.86%) | 140.53 → **113.94** | 10.27 → **7.78** | 10,646.06 → **8,073.74** |
