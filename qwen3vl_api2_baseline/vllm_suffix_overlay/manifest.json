@@ -1,0 +1,44 @@
+{
+  "installed_version": "0.33.0",
+  "upstream_wheel_sha256": "79ca4b3cd74aec08c4bf476bdf0cb15735b605ae5368526a2faae1e30f044ca2",
+  "upstream_proposer_sha256": "c03e1d8bf054e141e12dce6089d33dc5811520582c59604e5dbff6249a4b72e7",
+  "files": {
+    "config/vllm.py": {
+      "original_sha256": "892088ef8dc5c7fa9d50cdf083dd776fd45e8d148d53b4a3279b2e79abeab0ca",
+      "overlay_sha256": "50a8449be4cf1a682300081385bbc6ce2dc92762ca1de328cdb458112fab2c5e"
+    },
+    "config/speculative.py": {
+      "original_sha256": "e1a32e585b677f6c89b0db6848c376733e1860ea5ea328180d638621d379239e",
+      "overlay_sha256": "aea4d75890ba88f1d62c387bf3aba397d1352960f71e086ddb79cc9574132627"
+    },
+    "v1/worker/gpu/spec_decode/__init__.py": {
+      "original_sha256": "dd3f0e6a7e02644b9d1e16109e38777cf365ea98369d42bd3fe6d40099effb40",
+      "overlay_sha256": "d0c8ff29e411e7b2237eaf0fcb62eecb84b8e78678a5cf28c4685211b37b1b6f"
+    },
+    "v1/worker/gpu/model_runner.py": {
+      "original_sha256": "9145e2601f9e93db5e6c7e648c6741cff55f2a49f046800f79311e4977550121",
+      "overlay_sha256": "f15e8ca2faf15310732867c74ef31667253a8f0450ccfd44382f04f8635cf4a6"
+    },
+    "v1/worker/gpu/spec_decode/suffix/__init__.py": {
+      "original_sha256": null,
+      "overlay_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "v1/worker/gpu/spec_decode/suffix/speculator.py": {
+      "original_sha256": null,
+      "overlay_sha256": "a9959b64228e54e183af0ed770a6f0d1e483f289eb9239c0bee426405d8180ab"
+    }
+  },
+  "gpu_suffix_overlap_study": {
+    "variant": "baseline",
+    "files": {
+      "v1/worker/gpu/model_runner.py": {
+        "base_sha256": "f15e8ca2faf15310732867c74ef31667253a8f0450ccfd44382f04f8635cf4a6",
+        "overlay_sha256": "1961029c33b1008a48c47c1c3e94f087416481127c6a0966131f06a19003ce13"
+      },
+      "v1/engine/core.py": {
+        "base_sha256": "d02d32df5d15f0a8b8ffc731ed4bc6f7fcb68b8a9273ec5e4c5d1ab4bd7d7e01",
+        "overlay_sha256": "73f37223cb3df7d911da38b28e18414a863aa8e618d11e67850cfbfaf834fe1f"
+      }
+    }
+  }
+}
