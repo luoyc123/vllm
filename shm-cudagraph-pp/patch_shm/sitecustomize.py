@@ -14,4 +14,20 @@ _is_tvm_ffi_dlpack_builder = _script.endswith(
 )
 
 if os.environ.get("GAN_SHM_SPSC") == "1" and not _is_tvm_ffi_dlpack_builder:
+    if os.environ.get("GAN_SHM_PP_DECODE_BALANCE", "0") == "1":
+        try:
+            from pp_decode_balance import install
+
+            install()
+        except Exception as exc:
+            # Python otherwise logs sitecustomize exceptions and keeps serving
+            # with the original scheduler, invalidating the intended A/B run.
+            raise SystemExit(f"GAN_SHM_PP_DECODE_BALANCE failed: {exc}") from exc
     import shm_transport  # noqa: F401
+    if os.environ.get("GAN_SHM_PROFILE_CLOCK_PROBE", "0") == "1":
+        try:
+            from profile_clock import install as install_clock_probe
+
+            install_clock_probe()
+        except Exception as exc:
+            raise SystemExit(f"GAN_SHM_PROFILE_CLOCK_PROBE failed: {exc}") from exc

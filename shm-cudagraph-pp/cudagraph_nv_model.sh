@@ -1,0 +1,45 @@
+docker exec -it \
+  -e PYTHONPATH=/work/patch_shm \
+  -e GAN_SHM_SPSC=1 \
+  -e GAN_SHM_PP_DECODE_BALANCE=1 \
+  -e GAN_SHM_PP_DECODE_BALANCE_MODE="${GAN_SHM_PP_DECODE_BALANCE_MODE:-dynamic}" \
+  -e GAN_SHM_SESSION=manual-lsl \
+  -e GAN_SHM_LIBRARY=/work/native/libppshm.so \
+  -e GAN_SHM_USE_FUTEX=1 \
+  -e GAN_SHM_D2D_STAGE=1 \
+  -e GAN_SHM_EARLY_META=1 \
+  -e GAN_SHM_RAW_DMA=1 \
+  -e GAN_SHM_PACKED_RECV=1 \
+  -e GAN_SHM_NATIVE_PUBLISHER=1 \
+  -e GAN_SHM_FUSED=1 \
+  -e GAN_SHM_FEEDBACK_GPU_GATE="${GAN_SHM_FEEDBACK_GPU_GATE:-auto}" \
+  -e GAN_SHM_PROFILE=0 \
+  -e VLLM_NO_USAGE_STATS=1 \
+  -e VLLM_USE_V2_MODEL_RUNNER=1 \
+  -e VLLM_WORKER_MULTIPROC_METHOD=spawn \
+  -e VLLM_HOST_IP=127.0.0.1 \
+  -e VLLM_CACHE_ROOT=/work/runs/manual-1008a/cache-0 \
+  -e VLLM_PP_LAYER_PARTITION=30,18 \
+  -e GLOO_SOCKET_IFNAME=lo \
+  -e OMP_NUM_THREADS=4 \
+  -e VLLM_LOGGING_LEVEL=INFO \
+  linshuili-vllm-nv bash -lc '
+    exec vllm serve /models/Qwen2.5-14B-Instruct \
+      --served-model-name Qwen2.5-14B-Instruct \
+      --dtype bfloat16 \
+      --pipeline-parallel-size 2 \
+      --tensor-parallel-size 1 \
+      --distributed-executor-backend mp \
+      --nnodes 2 \
+      --node-rank 0 \
+      --master-addr 127.0.0.1 \
+      --master-port 29745 \
+      --max-model-len 9216 \
+      --max-num-batched-tokens 1024 \
+      --async-scheduling \
+      --disable-custom-all-reduce \
+      --generation-config vllm \
+      --no-enable-prefix-caching \
+      --host 127.0.0.1 \
+      --port 18082
+  '

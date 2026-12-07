@@ -1,0 +1,8 @@
+results/
+__pycache__/
+runs/
+*results/
+*.gz
+*.log
+a.out
+temp.txt

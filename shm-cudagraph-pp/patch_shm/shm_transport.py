@@ -37,6 +37,9 @@ _RAW_DMA = os.environ.get("GAN_SHM_RAW_DMA", "1") == "1"
 _PACKED_RECV = os.environ.get("GAN_SHM_PACKED_RECV", "1") == "1"
 _NATIVE_PUBLISHER = os.environ.get("GAN_SHM_NATIVE_PUBLISHER", "1") == "1"
 _FUSED = os.environ.get("GAN_SHM_FUSED", "1") == "1"
+_FEEDBACK_GPU_GATE = os.environ.get("GAN_SHM_FEEDBACK_GPU_GATE", "auto")
+if _FEEDBACK_GPU_GATE not in ("0", "1", "auto"):
+    raise ValueError("GAN_SHM_FEEDBACK_GPU_GATE must be 0, 1 or auto")
 # vLLM captures graphs independently on every PP rank, then immediately runs
 # PP warmup traffic.  Heterogeneous GPUs can finish capture far apart; do not
 # let the faster rank publish warmup packets before its peer can consume them.
@@ -50,6 +53,7 @@ if _TIMEOUT < 1000:
 _NOOP_RECORD = nullcontext()
 record_function = (_record_function if os.environ.get("GAN_SHM_PROFILE") == "1"
                    else lambda _name: _NOOP_RECORD)
+
 
 def _pp_range(direction, phase):
     """A profile range whose name identifies the logical PP channel.
@@ -249,8 +253,6 @@ class _Sender:
         try:
             has_gpu = any(t.numel() and t.is_cuda for t in tensors)
             if has_gpu and _FUSED and _D2D and _RAW_DMA and _NATIVE_PUBLISHER:
-                if _EARLY_META:
-                    raise ValueError("fused submission does not enable speculative metadata")
                 if self.staging[slot] is None:
                     self.staging[slot] = torch.empty(
                         self.region.payload_capacity, dtype=torch.uint8, device=self.device)
@@ -272,6 +274,10 @@ class _Sender:
                     second = [(self.channel.addresses[slot], stage.data_ptr(), total, 2)]
                 self.region.write(slot, sequence, raw, total)
                 self.inflight[slot] = (tensors, sources, host)
+                if _EARLY_META:
+                    # The peer can prepare targets now; copy_to still waits for
+                    # the native publisher's DMA-complete ready notification.
+                    self.region.push(2, slot)
                 with _pp_range(self.direction, "FUSED_DMA_SUBMIT"):
                     self.dma.fused(self.region, slot, sequence, first, second,
                                    torch.cuda.current_stream(self.device), self.copy_stream)
@@ -434,12 +440,7 @@ class _Receiver:
         host = self.channel.buffers[slot]
         gpu_sources = []
         try:
-            if _EARLY_META:
-                with _pp_range(self.direction, "READY_QUEUE_WAIT"):
-                    ready_slot = self.region.pop(True)
-                if ready_slot != slot:
-                    raise RuntimeError(f"SHM ready slot {ready_slot}; "
-                                       f"metadata slot {slot}")
+            self.wait_ready(slot)
             copies = []
             gpu_targets = []
             for target, (shape, dtype, offset, size, gpu) in zip(targets, descriptors):
@@ -501,6 +502,14 @@ class _Receiver:
         except BaseException:
             self.region.fail()
             raise
+
+    def wait_ready(self, slot):
+        if _EARLY_META:
+            with _pp_range(self.direction, "READY_QUEUE_WAIT"):
+                ready_slot = self.region.pop(True)
+            if ready_slot != slot:
+                self.region.fail()
+                raise RuntimeError(f"SHM ready slot {ready_slot}; metadata slot {slot}")
 
     def close(self):
         self.reclaimer.shutdown(wait=True)
@@ -588,6 +597,51 @@ ps.GroupCoordinator.irecv_tensor_dict = _irecv_dict
 _original_previous = pp.PPHandler.get_prev_sampled_outputs
 _feedback_executor = ThreadPoolExecutor(max_workers=1,
                                          thread_name_prefix="ppshm-feedback")
+_feedback_gate_driver = None
+_feedback_gate_initialized = False
+_feedback_gates = []
+
+
+def _get_feedback_gate_driver():
+    global _feedback_gate_driver, _feedback_gate_initialized
+    if _FEEDBACK_GPU_GATE == "0":
+        return None
+    if not _feedback_gate_initialized:
+        try:
+            if not _PACKED_RECV:
+                raise RuntimeError("feedback GPU gate requires GAN_SHM_PACKED_RECV=1")
+            from feedback_gate import CudaGateDriver
+            _feedback_gate_driver = CudaGateDriver()
+            print("SHM feedback GPU gate enabled (CUDA)", file=sys.stderr, flush=True)
+        except (OSError, RuntimeError, AttributeError) as exc:
+            if _FEEDBACK_GPU_GATE == "1":
+                raise RuntimeError(f"Required feedback GPU gate unavailable: {exc}") from exc
+            print(f"SHM feedback GPU gate unavailable; using host wait: {exc}",
+                  file=sys.stderr, flush=True)
+        _feedback_gate_initialized = True
+    return _feedback_gate_driver
+
+
+def _finish_gated_feedback(receiver, gate, n, max_sample_len):
+    try:
+        slot, metadata, descriptors, length = receiver.receive()
+        expected = [((n, max_sample_len), "torch.int64", 0, n * max_sample_len * 8, True),
+                    ((2, n), "torch.int32", n * max_sample_len * 8, 2 * n * 4, True)]
+        if metadata != "sampled-output" or descriptors != expected:
+            raise RuntimeError("SHM feedback metadata/descriptor mismatch")
+        receiver.wait_ready(slot)
+        with _pp_range("feedback", "PINNED_PAYLOAD_COPY"):
+            gate.load_payload(receiver.channel.addresses[slot], length)
+        # DMA reads the private pinned copy, so SHM can be recycled immediately.
+        receiver.region.push(False, slot)
+        gate.complete(True)
+    except BaseException:
+        try:
+            receiver.region.fail()
+        finally:
+            if not gate.released:
+                gate.complete(False)
+        raise
 
 def _receive_feedback(self, batch):
     assert not self.is_last_rank
@@ -596,12 +650,17 @@ def _receive_feedback(self, batch):
         return False
     n = batch.num_reqs
     generation = self.req_idx_gen_np[batch.idx_mapping_np]
+    driver = _get_feedback_gate_driver()
+    # Keep host signal/storage alive even if PPHandler has already popped its
+    # pending slot. Only the preposted completion event permits retirement.
+    _feedback_gates[:] = [gate for gate in _feedback_gates if not gate.is_completed()]
     if _PACKED_RECV:
         token_bytes = n * self.max_sample_len * 8
-        buffer = torch.empty(token_bytes + 2 * n * 4, dtype=torch.uint8,
+        payload_bytes = token_bytes + 2 * n * 4
+        buffer = torch.empty(payload_bytes + (4 if driver is not None else 0), dtype=torch.uint8,
                              device=self.device)
         tokens = buffer[:token_bytes].view(torch.int64).reshape(n, self.max_sample_len)
-        counts = buffer[token_bytes:].view(torch.int32).reshape(2, n)
+        counts = buffer[token_bytes:payload_bytes].view(torch.int32).reshape(2, n)
     else:
         tokens = torch.empty((n, self.max_sample_len), dtype=torch.int64,
                              device=self.device)
@@ -610,6 +669,28 @@ def _receive_feedback(self, batch):
     pending = pp.PendingRecv(None, tokens, counts[0], counts[1],
                              batch.idx_mapping, batch.idx_mapping_np,
                              mask, generation)
+
+    if driver is not None:
+        from feedback_gate import FeedbackGate
+
+        # Host registration/runtime initialization must precede the GPU wait;
+        # the background job below needs no GPU API to release that wait.
+        receiver = _receiver("feedback")
+        gate = FeedbackGate(driver, buffer, payload_bytes)
+        _feedback_gates.append(gate)
+        try:
+            with _pp_range("feedback", "GPU_GATE_PREPOST"):
+                pending.event = gate.prepost(self.broadcast_stream, ready)
+            pending.gan_shm_gate = gate
+            pending.gan_shm_future = _feedback_executor.submit(
+                _finish_gated_feedback, receiver, gate, n, self.max_sample_len)
+        except BaseException:
+            if not gate.released:
+                gate.complete(False)
+            receiver.region.fail()
+            raise
+        self.queue[-1] = pending
+        return bool(mask.all())
 
     def finish():
         receiver = _receiver("feedback")
@@ -635,6 +716,13 @@ def _receive_feedback(self, batch):
 def _previous_feedback(self):
     pending = self.queue[0] if self.queue else None
     if pending is not None and hasattr(pending, "gan_shm_future"):
+        if hasattr(pending, "gan_shm_gate"):
+            with _pp_range("feedback", "GPU_GATE_ERROR_CHECK"):
+                if pending.gan_shm_future.done():
+                    pending.gan_shm_future.result()
+            # event was recorded before receive() returned, even when the
+            # producer has not arrived yet. This inserts only a GPU dependency.
+            return _original_previous(self)
         # Separates a genuine host dependency on the feedback from the
         # asynchronous READY_QUEUE_WAIT in the feedback worker thread.
         with _pp_range("feedback", "PENDING_FUTURE_WAIT"):
@@ -656,6 +744,12 @@ pp.PPHandler.broadcast = _broadcast_feedback
 def _shutdown():
     unsafe = False
     _feedback_executor.shutdown(wait=True)
+    for gate in _feedback_gates:
+        try:
+            gate.synchronize()
+        except BaseException as exc:
+            unsafe = True
+            print(f"SHM feedback gate shutdown: {exc}", file=sys.stderr)
     for sender in _senders.values():
         try:
             sender.close()
@@ -680,4 +774,3 @@ def _shutdown():
 
 atexit.register(_shutdown)
 print("GAN_SHM_SPSC transport loaded", file=sys.stderr, flush=True)
-
